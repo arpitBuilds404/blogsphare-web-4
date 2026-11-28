@@ -13,7 +13,10 @@ for (const k of ['MONGO_URI', 'JWT_SECRET']) {
 
 const app = express();
 const server = http.createServer(app);
-const origins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map((s) => s.trim().replace(/\/$/, ''));
+const origins = [
+  ...(process.env.CLIENT_URL || 'http://localhost:5173').split(','),
+  'https://blogsphare-web-4-6t9a.vercel.app',
+].map((s) => s.trim().replace(/\/$/, '')).filter((s, i, a) => s && a.indexOf(s) === i);
 const io = new Server(server, { cors: { origin: origins } });
 
 // Each logged-in user joins a private room; notifications are emitted to it

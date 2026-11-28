@@ -5,8 +5,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      '/api': 'http://localhost:5000',
-      '/socket.io': { target: 'http://localhost:5000', ws: true },
-    },
+  '/api': { target: 'https://blogsphare-web-4-3.onrender.com', changeOrigin: true },
+  '/socket.io': { target: 'https://blogsphare-web-4-3.onrender.com', changeOrigin: true, ws: true },
+},
   },
 });

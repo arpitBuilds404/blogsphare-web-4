@@ -14,3 +14,5 @@ services:
         sync: false
       - key: ADMIN_EMAIL
         sync: false
+      - key: CLIENT_URL
+        value: https://blogsphare-web-4-6t9a.vercel.app
