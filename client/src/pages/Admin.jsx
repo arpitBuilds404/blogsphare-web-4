@@ -1,56 +1,32 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../AuthContext';
 
 export default function Admin() {
   const { user } = useAuth();
-  const [stats, setStats] = useState(null);
   const [users, setUsers] = useState([]);
-  const [error, setError] = useState('');
-
-  const load = () => {
-    api('/admin/stats').then(setStats).catch((e) => setError(e.message));
-    api('/admin/users').then((d) => setUsers(d.users)).catch((e) => setError(e.message));
+  const [err, setErr] = useState('');
+  useEffect(() => { api('/admin/users').then(setUsers).catch((e) => setErr(e.message)); }, []);
+  const change = async (u, role) => {
+    try { const r = await api('/admin/users/' + u._id, { method: 'PATCH', body: { role } }); setUsers(users.map((x) => (x._id === u._id ? r : x))); }
+    catch (e) { setErr(e.message); }
   };
-  useEffect(load, []);
-
-  const setRole = async (id, role) => {
-    await api(`/admin/users/${id}/role`, { method: 'PUT', body: { role } });
-    load();
-  };
-  const remove = async (u) => {
-    if (!confirm(`Delete ${u.name} and all their content?`)) return;
-    await api(`/admin/users/${u._id}`, { method: 'DELETE' });
-    load();
-  };
-
   return (
-    <>
-      <h1>Admin panel</h1>
-      {error && <p className="error">{error}</p>}
-      {stats && <p className="card">👤 {stats.users} users · 📝 {stats.posts} posts · 💬 {stats.comments} comments</p>}
-      <div className="card" style={{ overflowX: 'auto' }}>
-        <table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead>
-          <tbody>
-            {users.map((u) => (
-              <tr key={u._id}>
-                <td><Link to={`/profile/${u._id}`}>{u.name}</Link></td>
-                <td>{u.email}</td>
-                <td>
-                  <select value={u.role} disabled={u._id === user._id} onChange={(e) => setRole(u._id, e.target.value)}>
-                    <option value="reader">reader</option>
-                    <option value="author">author</option>
-                    <option value="admin">admin</option>
-                  </select>
-                </td>
-                <td>{u._id !== user._id && <button className="btn small danger" onClick={() => remove(u)}>Delete</button>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <section className="panel">
+      <h1>Manage users</h1>
+      {err && <p className="error">{err}</p>}
+      <div className="table">
+        {users.map((u) => (
+          <div key={u._id} className="trow">
+            <Link to={`/u/${u.username}`}>{u.username}</Link>
+            <span className="muted">{u.email}</span>
+            <select value={u.role} disabled={u._id === user.id} onChange={(e) => change(u, e.target.value)}>
+              <option value="reader">Reader</option><option value="author">Author</option><option value="admin">Admin</option>
+            </select>
+          </div>
+        ))}
       </div>
-    </>
+    </section>
   );
 }

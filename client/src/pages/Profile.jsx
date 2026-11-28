@@ -1,64 +1,53 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../AuthContext';
 import PostCard from '../components/PostCard';
 
 export default function Profile() {
-  const { id } = useParams();
+  const { username: param } = useParams();
   const { user, setUser } = useAuth();
   const nav = useNavigate();
-  const [data, setData] = useState(null);
-  const [error, setError] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ name: '', bio: '' });
+  const username = param === 'me' ? user?.username : param;
+  const [d, setD] = useState(null);
+  const [mine, setMine] = useState(null);
+  const [err, setErr] = useState('');
+  const [bio, setBio] = useState(null);
+  const self = user && username === user.username;
 
-  const load = () =>
-    api(`/users/${id}`).then((d) => { setData(d); setForm({ name: d.user.name, bio: d.user.bio || '' }); }).catch((e) => setError(e.message));
-  useEffect(() => { load(); }, [id]);
+  useEffect(() => {
+    if (!username) return;
+    setD(null); setErr('');
+    api('/users/' + username).then(setD).catch((e) => setErr(e.message));
+    if (self) api('/posts/mine').then(setMine);
+  }, [username, self]);
 
-  if (error) return <p className="error center">{error}</p>;
-  if (!data) return <p className="center">Loading...</p>;
+  if (!username && param === 'me') return <p className="empty">Log in to see your profile.</p>;
+  if (err) return <p className="empty">{err}</p>;
+  if (!d) return <p className="empty">Loading…</p>;
 
-  const own = user && user._id === id;
-
-  const follow = async () => {
+  const toggle = async () => {
     if (!user) return nav('/login');
-    await api(`/follow/${id}`, { method: 'POST' });
-    load();
+    const r = await api(`/users/${d.user._id}/follow`, { method: 'POST' });
+    setD({ ...d, ...r });
   };
-  const save = async () => {
-    const d = await api('/users/me', { method: 'PUT', body: form });
-    setUser(d.user);
-    setEditing(false);
-    load();
+  const saveBio = async () => {
+    const r = await api('/users/me', { method: 'PUT', body: { bio } });
+    setD({ ...d, user: { ...d.user, bio: r.bio } }); setUser({ ...user, bio: r.bio }); setBio(null);
   };
+  const posts = self && mine ? mine : d.posts;
 
   return (
     <>
-      <div className="card">
-        {editing ? (
-          <div className="form">
-            <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <textarea rows={3} value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} maxLength={300} />
-            <div className="actions"><button className="btn small" onClick={save}>Save</button><button className="btn small" onClick={() => setEditing(false)}>Cancel</button></div>
-          </div>
-        ) : (
-          <>
-            <h1>{data.user.name} <span className="tag">{data.user.role}</span></h1>
-            <p>{data.user.bio || <i>No bio yet.</i>}</p>
-            <p className="meta"><b>{data.followers}</b> followers · <b>{data.following}</b> following · <b>{data.posts.length}</b> posts</p>
-            {own ? (
-              <button className="btn small" onClick={() => setEditing(true)}>Edit profile</button>
-            ) : (
-              <button className={`btn small ${data.isFollowing ? 'liked' : ''}`} onClick={follow}>{data.isFollowing ? 'Following ✓' : 'Follow'}</button>
-            )}
-          </>
-        )}
-      </div>
-      <h2>Posts</h2>
-      {data.posts.length === 0 && <p className="center">No published posts.</p>}
-      {data.posts.map((p) => <PostCard key={p._id} post={p} />)}
+      <header className="profile">
+        <h1>{d.user.username}</h1>
+        <p className="muted">{d.user.role} · {d.followers} {d.followers === 1 ? 'follower' : 'followers'} · {d.following} following</p>
+        {bio === null ? <p>{d.user.bio || (self ? 'Add a short bio so readers know who you are.' : '')}</p>
+          : <div className="reply"><textarea maxLength={300} value={bio} onChange={(e) => setBio(e.target.value)} /><button className="btn small" onClick={saveBio}>Save bio</button></div>}
+        {self ? bio === null && <button className="link" onClick={() => setBio(d.user.bio)}>Edit bio</button>
+          : <button className={'btn' + (d.isFollowing ? ' alt' : '')} onClick={toggle}>{d.isFollowing ? 'Following' : 'Follow'}</button>}
+      </header>
+      {posts.length === 0 ? <p className="empty">No posts yet.</p> : posts.map((p) => <PostCard key={p._id} post={p} />)}
     </>
   );
 }

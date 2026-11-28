@@ -1,36 +1,45 @@
-import { Route, Routes } from 'react-router-dom';
-import Navbar from './components/Navbar';
-import ProtectedRoute from './components/ProtectedRoute';
+import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { useAuth } from './AuthContext';
+import Nav, { describe } from './components/Nav';
 import Home from './pages/Home';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import PostDetail from './pages/PostDetail';
+import Auth from './pages/Auth';
+import PostPage from './pages/PostPage';
 import Editor from './pages/Editor';
 import Profile from './pages/Profile';
-import Dashboard from './pages/Dashboard';
-import Notifications from './pages/Notifications';
 import Admin from './pages/Admin';
 
+function Guard({ roles, children }) {
+  const { user, ready } = useAuth();
+  if (!ready) return null;
+  if (!user) return <Navigate to="/login" replace />;
+  if (roles && !roles.includes(user.role))
+    return <p className="empty">Only {roles.join(' or ')} accounts can open this page.</p>;
+  return children;
+}
+
 export default function App() {
+  const { toast, setToast } = useAuth();
   return (
     <>
-      <Navbar />
-      <main className="container">
+      <Nav />
+      <main>
         <Routes>
           <Route path="/" element={<Home />} />
-          <Route path="/feed" element={<ProtectedRoute><Home feed /></ProtectedRoute>} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/post/:id" element={<PostDetail />} />
-          <Route path="/profile/:id" element={<Profile />} />
-          <Route path="/notifications" element={<ProtectedRoute><Notifications /></ProtectedRoute>} />
-          <Route path="/dashboard" element={<ProtectedRoute roles={['author', 'admin']}><Dashboard /></ProtectedRoute>} />
-          <Route path="/write" element={<ProtectedRoute roles={['author', 'admin']}><Editor /></ProtectedRoute>} />
-          <Route path="/edit/:id" element={<ProtectedRoute roles={['author', 'admin']}><Editor /></ProtectedRoute>} />
-          <Route path="/admin" element={<ProtectedRoute roles={['admin']}><Admin /></ProtectedRoute>} />
-          <Route path="*" element={<p className="center">Page not found</p>} />
+          <Route path="/login" element={<Auth mode="login" />} />
+          <Route path="/register" element={<Auth mode="register" />} />
+          <Route path="/post/:id" element={<PostPage />} />
+          <Route path="/write" element={<Guard roles={['author', 'admin']}><Editor /></Guard>} />
+          <Route path="/write/:id" element={<Guard roles={['author', 'admin']}><Editor /></Guard>} />
+          <Route path="/u/:username" element={<Profile />} />
+          <Route path="/admin" element={<Guard roles={['admin']}><Admin /></Guard>} />
+          <Route path="*" element={<p className="empty">That page does not exist.</p>} />
         </Routes>
       </main>
+      {toast && (
+        <Link to={`/post/${toast.post?._id}`} className="toast" onClick={() => setToast(null)}>
+          {describe(toast)}
+        </Link>
+      )}
     </>
   );
 }

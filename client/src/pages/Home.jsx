@@ -1,59 +1,45 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useAuth } from '../AuthContext';
 import PostCard from '../components/PostCard';
 
-export default function Home({ feed = false }) {
-  const [params, setParams] = useSearchParams();
-  const q = params.get('q') || '';
-  const tag = params.get('tag') || '';
-  const [search, setSearch] = useState(q);
+export default function Home() {
+  const { user } = useAuth();
+  const [sp, setSp] = useSearchParams();
+  const q = sp.get('q') || '', tag = sp.get('tag') || '', feed = sp.get('tab') === 'following' && !!user;
+  const [text, setText] = useState(q);
+  const [posts, setPosts] = useState([]);
   const [page, setPage] = useState(1);
-  const [data, setData] = useState({ posts: [], pages: 1 });
+  const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
 
-  useEffect(() => setPage(1), [q, tag, feed]);
-
+  const url = (p) => feed ? `/posts/feed?page=${p}` : `/posts?page=${p}&q=${encodeURIComponent(q)}&tag=${encodeURIComponent(tag)}`;
   useEffect(() => {
-    setLoading(true);
-    const qs = new URLSearchParams({ page });
-    if (q) qs.set('q', q);
-    if (tag) qs.set('tag', tag);
-    api(`/posts${feed ? '/feed' : ''}?${qs}`)
-      .then((d) => { setData(d); setError(''); })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false));
-  }, [q, tag, page, feed]);
-
-  const submit = (e) => {
-    e.preventDefault();
-    const next = {};
-    if (search.trim()) next.q = search.trim();
-    setParams(next);
+    setLoading(true); setPage(1);
+    api(url(1)).then((d) => { setPosts(d); setMore(d.length === 10); }).finally(() => setLoading(false));
+  }, [q, tag, feed]);
+  const next = async () => {
+    const d = await api(url(page + 1));
+    setPosts((p) => [...p, ...d]); setPage(page + 1); setMore(d.length === 10);
   };
 
   return (
     <>
-      <h1>{feed ? 'My Feed' : 'Latest posts'}</h1>
-      <form onSubmit={submit} className="searchbar">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title or content..." />
+      <h1 className="hero">Read what people are writing.</h1>
+      <form className="search" onSubmit={(e) => { e.preventDefault(); setSp(text ? { q: text } : {}); }}>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Search titles and posts" />
         <button className="btn">Search</button>
       </form>
-      {tag && <p className="meta">Filtering by <span className="tag">#{tag}</span> <button className="link" onClick={() => setParams({})}>clear</button></p>}
-      {loading && <p className="center">Loading...</p>}
-      {error && <p className="error">{error}</p>}
-      {!loading && !error && data.posts.length === 0 && (
-        <p className="center">{feed ? 'Follow some authors to fill your feed.' : 'No posts found.'}</p>
-      )}
-      {data.posts.map((p) => <PostCard key={p._id} post={p} />)}
-      {data.pages > 1 && (
-        <div className="pager">
-          <button className="btn small" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</button>
-          <span>Page {page} of {data.pages}</span>
-          <button className="btn small" disabled={page >= data.pages} onClick={() => setPage(page + 1)}>Next</button>
-        </div>
-      )}
+      <div className="tabs">
+        <button className={!feed ? 'on' : ''} onClick={() => setSp({})}>Latest</button>
+        {user && <button className={feed ? 'on' : ''} onClick={() => setSp({ tab: 'following' })}>Following</button>}
+        {tag && <button className="on" onClick={() => setSp({})}>#{tag} (clear)</button>}
+      </div>
+      {loading ? <p className="empty">Loading…</p> : posts.length === 0 ? (
+        <p className="empty">{feed ? 'Posts from authors you follow will appear here. Follow someone from their profile.' : q ? `No posts match “${q}”.` : 'No posts yet.'}</p>
+      ) : posts.map((p) => <PostCard key={p._id} post={p} />)}
+      {more && <button className="btn center" onClick={next}>Load more</button>}
     </>
   );
 }
