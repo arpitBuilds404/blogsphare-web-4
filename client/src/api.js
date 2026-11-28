@@ -1,11 +1,14 @@
+const BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 export async function api(path, { method = 'GET', body } = {}) {
   const token = localStorage.getItem('token');
-  const res = await fetch('/api' + path, {
+  const res = await fetch(BASE + '/api' + path, {
     method,
     headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
     body: body && JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => null);
+  if (data === null) throw new Error('The server did not send JSON. Check VITE_API_URL.');
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
 }

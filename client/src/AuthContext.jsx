@@ -20,7 +20,9 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!user) { setNotifs([]); return; }
     api('/notifications').then(setNotifs).catch(() => {});
-    const socket = io({ auth: { token: localStorage.getItem('token') } });
+    const API = import.meta.env.VITE_API_URL;
+const auth = { token: localStorage.getItem('token') };
+const socket = API ? io(API, { auth }) : io({ auth });
     socket.on('notification', (n) => { setNotifs((p) => [n, ...p]); setToast(n); });
     return () => socket.disconnect();
   }, [user?.id]);
