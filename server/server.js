@@ -13,7 +13,8 @@ for (const k of ['MONGO_URI', 'JWT_SECRET']) {
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: process.env.CLIENT_URL || 'http://localhost:5173' } });
+const origins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map((s) => s.trim().replace(/\/$/, ''));
+const io = new Server(server, { cors: { origin: origins } });
 
 // Each logged-in user joins a private room; notifications are emitted to it
 io.use((socket, next) => {
@@ -24,6 +25,17 @@ io.on('connection', (socket) => socket.join('u:' + socket.userId));
 app.set('io', io);
 
 app.use(express.json());
+app.use((req, res, next) => {
+  const o = req.headers.origin;
+  if (o && origins.includes(o)) {
+    res.setHeader('Access-Control-Allow-Origin', o);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/posts', require('./routes/posts'));
