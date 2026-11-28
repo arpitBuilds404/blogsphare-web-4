@@ -1,86 +1,52 @@
-const router = require('express').Router();
-const Comment = require('../models/Comment');
-const Post = require('../models/Post');
-const notify = require('../utils/notify');
-const { protect } = require('../middleware/auth');
+const r = require('express').Router();
+const { Comment, Post, Notification } = require('../models');
+const { auth, optionalAuth, wrap } = require('../middleware/auth');
+const { notify } = require('../utils');
 
-// flat list - client builds the nested tree from `parent`
-router.get('/posts/:postId/comments', async (req, res, next) => {
-  try {
-    const comments = await Comment.find({ post: req.params.postId })
-      .sort({ createdAt: 1 })
-      .populate('author', 'name role');
-    res.json({ comments });
-  } catch (e) {
-    next(e);
+const shape = (c, uid) => ({ ...c, likes: undefined, likeCount: c.likes.length, liked: !!uid && c.likes.some((l) => String(l) === String(uid)) });
+
+// Flat list (oldest first); the client nests it by `parent`
+r.get('/posts/:id/comments', optionalAuth, wrap(async (req, res) => {
+  const cs = await Comment.find({ post: req.params.id }).sort('createdAt').populate('author', 'username').lean();
+  res.json(cs.map((c) => shape(c, req.user?.id)));
+}));
+
+r.post('/posts/:id/comments', auth, wrap(async (req, res) => {
+  const post = await Post.findById(req.params.id);
+  if (!post || post.status !== 'published') return res.status(404).json({ error: 'Post not found' });
+  let parent = null;
+  if (req.body.parent) {
+    parent = await Comment.findOne({ _id: req.body.parent, post: post.id });
+    if (!parent) return res.status(400).json({ error: 'The comment you replied to no longer exists' });
   }
-});
+  const c = await Comment.create({ post: post.id, author: req.user.id, parent: parent?.id, text: req.body.text });
+  await notify(req, { user: post.author, type: 'comment', post: post.id, comment: c.id });
+  if (parent && !parent.author.equals(post.author)) await notify(req, { user: parent.author, type: 'comment', post: post.id, comment: c.id });
+  res.status(201).json(c);
+}));
 
-router.post('/posts/:postId/comments', protect, async (req, res, next) => {
-  try {
-    const { content, parent } = req.body;
-    if (!content || !content.trim()) return res.status(400).json({ message: 'Comment cannot be empty' });
-    const post = await Post.findById(req.params.postId);
-    if (!post || post.status !== 'published') return res.status(404).json({ message: 'Post not found' });
+r.post('/comments/:id/like', auth, wrap(async (req, res) => {
+  const c = await Comment.findById(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Comment not found' });
+  const i = c.likes.findIndex((u) => u.equals(req.user.id));
+  if (i > -1) c.likes.splice(i, 1);
+  else { c.likes.push(req.user.id); await notify(req, { user: c.author, type: 'like', post: c.post, comment: c.id }); }
+  await c.save();
+  res.json({ likeCount: c.likes.length, liked: i < 0 });
+}));
 
-    let parentDoc = null;
-    if (parent) {
-      parentDoc = await Comment.findOne({ _id: parent, post: post._id });
-      if (!parentDoc) return res.status(400).json({ message: 'Parent comment not found' });
-    }
-
-    const comment = await Comment.create({
-      post: post._id,
-      author: req.user._id,
-      content,
-      parent: parentDoc ? parentDoc._id : null,
-    });
-
-    await notify(req, {
-      user: post.author,
-      actor: req.user._id,
-      type: 'comment',
-      post: post._id,
-      message: `${req.user.name} commented on your post "${post.title}"`,
-    });
-    if (parentDoc && String(parentDoc.author) !== String(post.author)) {
-      await notify(req, {
-        user: parentDoc.author,
-        actor: req.user._id,
-        type: 'reply',
-        post: post._id,
-        message: `${req.user.name} replied to your comment`,
-      });
-    }
-
-    await comment.populate('author', 'name role');
-    res.status(201).json({ comment });
-  } catch (e) {
-    next(e);
+// Deleting a comment removes its whole reply tree
+r.delete('/comments/:id', auth, wrap(async (req, res) => {
+  const c = await Comment.findById(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Comment not found' });
+  if (!c.author.equals(req.user.id) && req.user.role !== 'admin') return res.status(403).json({ error: 'This is not your comment' });
+  let ids = [c.id], frontier = [c.id];
+  while (frontier.length) {
+    const kids = await Comment.find({ parent: { $in: frontier } }).distinct('_id');
+    ids.push(...kids); frontier = kids;
   }
-});
+  await Promise.all([Comment.deleteMany({ _id: { $in: ids } }), Notification.deleteMany({ comment: { $in: ids } })]);
+  res.json({ ok: true });
+}));
 
-async function removeTree(id) {
-  const children = await Comment.find({ parent: id }).select('_id');
-  for (const c of children) await removeTree(c._id);
-  await Comment.deleteOne({ _id: id });
-}
-
-router.delete('/comments/:id', protect, async (req, res, next) => {
-  try {
-    const comment = await Comment.findById(req.params.id);
-    if (!comment) return res.status(404).json({ message: 'Comment not found' });
-    const post = await Post.findById(comment.post);
-    const allowed =
-      String(comment.author) === String(req.user._id) ||
-      req.user.role === 'admin' ||
-      (post && String(post.author) === String(req.user._id));
-    if (!allowed) return res.status(403).json({ message: 'Not allowed' });
-    await removeTree(comment._id);
-    res.json({ message: 'Comment deleted' });
-  } catch (e) {
-    next(e);
-  }
-});
-
-module.exports = router;
+module.exports = r;

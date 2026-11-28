@@ -1,35 +1,14 @@
-const router = require('express').Router();
-const Notification = require('../models/Notification');
-const { protect } = require('../middleware/auth');
+const r = require('express').Router();
+const { Notification } = require('../models');
+const { auth, wrap } = require('../middleware/auth');
 
-router.get('/', protect, async (req, res, next) => {
-  try {
-    const [notifications, unread] = await Promise.all([
-      Notification.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(50),
-      Notification.countDocuments({ user: req.user._id, read: false }),
-    ]);
-    res.json({ notifications, unread });
-  } catch (e) {
-    next(e);
-  }
-});
-
-router.put('/read-all', protect, async (req, res, next) => {
-  try {
-    await Notification.updateMany({ user: req.user._id, read: false }, { read: true });
-    res.json({ message: 'All marked as read' });
-  } catch (e) {
-    next(e);
-  }
-});
-
-router.put('/:id/read', protect, async (req, res, next) => {
-  try {
-    await Notification.updateOne({ _id: req.params.id, user: req.user._id }, { read: true });
-    res.json({ message: 'Marked as read' });
-  } catch (e) {
-    next(e);
-  }
-});
-
-module.exports = router;
+r.use(auth);
+r.get('/', wrap(async (req, res) => {
+  res.json(await Notification.find({ user: req.user.id }).sort('-createdAt').limit(30)
+    .populate('actor', 'username').populate('post', 'title'));
+}));
+r.post('/read', wrap(async (req, res) => {
+  await Notification.updateMany({ user: req.user.id, read: false }, { read: true });
+  res.json({ ok: true });
+}));
+module.exports = r;

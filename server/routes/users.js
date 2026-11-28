@@ -1,38 +1,33 @@
-const router = require('express').Router();
-const User = require('../models/User');
-const Post = require('../models/Post');
-const Follow = require('../models/Follow');
-const { protect, optionalAuth } = require('../middleware/auth');
+const r = require('express').Router();
+const { User, Post, Follow } = require('../models');
+const { auth, optionalAuth, wrap } = require('../middleware/auth');
+const { shape } = require('../utils');
 
-// update my profile
-router.put('/me', protect, async (req, res, next) => {
-  try {
-    const { name, bio } = req.body;
-    if (name) req.user.name = name;
-    if (bio !== undefined) req.user.bio = bio;
-    await req.user.save();
-    const u = req.user;
-    res.json({ user: { _id: u._id, name: u.name, email: u.email, role: u.role, bio: u.bio } });
-  } catch (e) {
-    next(e);
-  }
-});
+r.put('/me', auth, wrap(async (req, res) => {
+  req.user.bio = req.body.bio || '';
+  await req.user.save();
+  res.json({ bio: req.user.bio });
+}));
 
-// author profile
-router.get('/:id', optionalAuth, async (req, res, next) => {
-  try {
-    const user = await User.findById(req.params.id).select('name bio role createdAt');
-    if (!user) return res.status(404).json({ message: 'User not found' });
-    const [followers, following, posts, isFollowing] = await Promise.all([
-      Follow.countDocuments({ following: user._id }),
-      Follow.countDocuments({ follower: user._id }),
-      Post.find({ author: user._id, status: 'published' }).sort({ createdAt: -1 }).populate('author', 'name'),
-      req.user ? Follow.exists({ follower: req.user._id, following: user._id }) : null,
-    ]);
-    res.json({ user, followers, following, posts, isFollowing: !!isFollowing });
-  } catch (e) {
-    next(e);
-  }
-});
+r.get('/:username', optionalAuth, wrap(async (req, res) => {
+  const u = await User.findOne({ username: req.params.username.toLowerCase() }).select('-password -email');
+  if (!u) return res.status(404).json({ error: 'Author not found' });
+  const [followers, following, isF, posts] = await Promise.all([
+    Follow.countDocuments({ following: u.id }),
+    Follow.countDocuments({ follower: u.id }),
+    req.user ? Follow.exists({ follower: req.user.id, following: u.id }) : null,
+    Post.find({ author: u.id, status: 'published' }).sort('-createdAt').populate('author', 'username'),
+  ]);
+  res.json({ user: u, followers, following, isFollowing: !!isF, posts: posts.map((p) => shape(p, req.user?.id)) });
+}));
 
-module.exports = router;
+r.post('/:id/follow', auth, wrap(async (req, res) => {
+  if (req.params.id === req.user.id) return res.status(400).json({ error: 'You cannot follow yourself' });
+  if (!(await User.exists({ _id: req.params.id }))) return res.status(404).json({ error: 'Author not found' });
+  const f = { follower: req.user.id, following: req.params.id };
+  const removed = await Follow.findOneAndDelete(f);
+  if (!removed) await Follow.create(f);
+  res.json({ isFollowing: !removed, followers: await Follow.countDocuments({ following: req.params.id }) });
+}));
+
+module.exports = r;

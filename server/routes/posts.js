@@ -1,149 +1,81 @@
-const router = require('express').Router();
-const Post = require('../models/Post');
-const Comment = require('../models/Comment');
-const Follow = require('../models/Follow');
-const notify = require('../utils/notify');
-const { protect, optionalAuth, requireRole } = require('../middleware/auth');
+const r = require('express').Router();
+const { Post, Comment, Follow, Notification } = require('../models');
+const { auth, optionalAuth, role, wrap } = require('../middleware/auth');
+const { shape, notify } = require('../utils');
 
-const LIMIT = 10;
-const author = { path: 'author', select: 'name bio role' };
-const cleanTags = (t) =>
-  (Array.isArray(t) ? t : String(t || '').split(','))
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean)
-    .slice(0, 8);
+const PAGE = 10;
+const tags = (t) => [...new Set((Array.isArray(t) ? t : String(t || '').split(',')).map((x) => x.trim().toLowerCase()).filter(Boolean))].slice(0, 8);
+const authorOf = (q) => q.populate('author', 'username');
 
-async function paginate(req, res, filter) {
-  const page = Math.max(parseInt(req.query.page) || 1, 1);
-  const q = (req.query.q || '').trim();
-  if (req.query.tag) filter.tags = String(req.query.tag).toLowerCase();
+// Own post (or admin) guard
+const own = async (req, res) => {
+  const p = await Post.findById(req.params.id);
+  if (!p) { res.status(404).json({ error: 'Post not found' }); return null; }
+  if (!p.author.equals(req.user.id) && req.user.role !== 'admin') { res.status(403).json({ error: 'This is not your post' }); return null; }
+  return p;
+};
 
+// Public list: latest, by tag, or full-text search ranked by relevance
+r.get('/', optionalAuth, wrap(async (req, res) => {
+  const { q, tag, page = 1 } = req.query;
+  const f = { status: 'published' };
+  if (tag) f.tags = String(tag).toLowerCase();
   let query;
-  if (q) {
-    filter.$text = { $search: q };
-    query = Post.find(filter, { score: { $meta: 'textScore' } }).sort({ score: { $meta: 'textScore' } });
-  } else {
-    query = Post.find(filter).sort({ createdAt: -1 });
-  }
-  const total = await Post.countDocuments(filter);
-  const posts = await query.skip((page - 1) * LIMIT).limit(LIMIT).populate(author);
-  res.json({ posts, total, page, pages: Math.ceil(total / LIMIT) });
-}
+  if (q) { f.$text = { $search: q }; query = Post.find(f, { score: { $meta: 'textScore' } }).sort({ score: { $meta: 'textScore' } }); }
+  else query = Post.find(f).sort('-createdAt');
+  const posts = await authorOf(query.skip((page - 1) * PAGE).limit(PAGE));
+  res.json(posts.map((p) => shape(p, req.user?.id)));
+}));
 
-// public list + text search + tag filter
-router.get('/', async (req, res, next) => {
-  try {
-    await paginate(req, res, { status: 'published' });
-  } catch (e) {
-    next(e);
-  }
-});
+// Personalised feed: published posts from authors I follow
+r.get('/feed', auth, wrap(async (req, res) => {
+  const ids = await Follow.find({ follower: req.user.id }).distinct('following');
+  const page = Number(req.query.page) || 1;
+  const posts = await authorOf(Post.find({ author: { $in: ids }, status: 'published' }).sort('-createdAt').skip((page - 1) * PAGE).limit(PAGE));
+  res.json(posts.map((p) => shape(p, req.user.id)));
+}));
 
-// personalised feed (posts from authors I follow)
-router.get('/feed', protect, async (req, res, next) => {
-  try {
-    const ids = await Follow.find({ follower: req.user._id }).distinct('following');
-    await paginate(req, res, { status: 'published', author: { $in: ids } });
-  } catch (e) {
-    next(e);
-  }
-});
+// My posts, drafts included
+r.get('/mine', auth, wrap(async (req, res) => {
+  const posts = await authorOf(Post.find({ author: req.user.id }).sort('-updatedAt'));
+  res.json(posts.map((p) => shape(p, req.user.id)));
+}));
 
-// my posts (drafts + published)
-router.get('/mine', protect, async (req, res, next) => {
-  try {
-    const posts = await Post.find({ author: req.user._id }).sort({ updatedAt: -1 });
-    res.json({ posts });
-  } catch (e) {
-    next(e);
-  }
-});
+r.get('/:id', optionalAuth, wrap(async (req, res) => {
+  const p = await authorOf(Post.findById(req.params.id));
+  const canSee = p && (p.status === 'published' || (req.user && (p.author._id.equals(req.user.id) || req.user.role === 'admin')));
+  if (!canSee) return res.status(404).json({ error: 'Post not found' });
+  res.json(shape(p, req.user?.id, true));
+}));
 
-router.get('/:id', optionalAuth, async (req, res, next) => {
-  try {
-    const post = await Post.findById(req.params.id).populate(author);
-    if (!post) return res.status(404).json({ message: 'Post not found' });
-    const mine = req.user && (String(post.author._id) === String(req.user._id) || req.user.role === 'admin');
-    if (post.status === 'draft' && !mine) return res.status(404).json({ message: 'Post not found' });
-    res.json({ post });
-  } catch (e) {
-    next(e);
-  }
-});
+r.post('/', auth, role('author', 'admin'), wrap(async (req, res) => {
+  const { title, content, status } = req.body;
+  const p = await Post.create({ author: req.user.id, title, content, status: status === 'published' ? 'published' : 'draft', tags: tags(req.body.tags) });
+  res.status(201).json(p);
+}));
 
-router.post('/', protect, requireRole('author', 'admin'), async (req, res, next) => {
-  try {
-    const { title, content, tags, status } = req.body;
-    if (!title || !content) return res.status(400).json({ message: 'Title and content are required' });
-    const post = await Post.create({
-      author: req.user._id,
-      title,
-      content,
-      tags: cleanTags(tags),
-      status: status === 'published' ? 'published' : 'draft',
-    });
-    res.status(201).json({ post });
-  } catch (e) {
-    next(e);
-  }
-});
+r.put('/:id', auth, wrap(async (req, res) => {
+  const p = await own(req, res); if (!p) return;
+  const { title, content, status } = req.body;
+  Object.assign(p, { title, content, status: status === 'published' ? 'published' : 'draft', tags: tags(req.body.tags) });
+  await p.save();
+  res.json(p);
+}));
 
-router.put('/:id', protect, async (req, res, next) => {
-  try {
-    const post = await Post.findById(req.params.id);
-    if (!post) return res.status(404).json({ message: 'Post not found' });
-    if (String(post.author) !== String(req.user._id) && req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Not allowed' });
-    }
-    const { title, content, tags, status } = req.body;
-    if (title !== undefined) post.title = title;
-    if (content !== undefined) post.content = content;
-    if (tags !== undefined) post.tags = cleanTags(tags);
-    if (status) post.status = status === 'published' ? 'published' : 'draft';
-    await post.save();
-    res.json({ post });
-  } catch (e) {
-    next(e);
-  }
-});
+r.delete('/:id', auth, wrap(async (req, res) => {
+  const p = await own(req, res); if (!p) return;
+  await Promise.all([p.deleteOne(), Comment.deleteMany({ post: p.id }), Notification.deleteMany({ post: p.id })]);
+  res.json({ ok: true });
+}));
 
-router.delete('/:id', protect, async (req, res, next) => {
-  try {
-    const post = await Post.findById(req.params.id);
-    if (!post) return res.status(404).json({ message: 'Post not found' });
-    if (String(post.author) !== String(req.user._id) && req.user.role !== 'admin') {
-      return res.status(403).json({ message: 'Not allowed' });
-    }
-    await Promise.all([post.deleteOne(), Comment.deleteMany({ post: post._id })]);
-    res.json({ message: 'Post deleted' });
-  } catch (e) {
-    next(e);
-  }
-});
+r.post('/:id/like', auth, wrap(async (req, res) => {
+  const p = await Post.findById(req.params.id);
+  if (!p || p.status !== 'published') return res.status(404).json({ error: 'Post not found' });
+  const i = p.likes.findIndex((u) => u.equals(req.user.id));
+  if (i > -1) p.likes.splice(i, 1);
+  else { p.likes.push(req.user.id); await notify(req, { user: p.author, type: 'like', post: p.id }); }
+  await p.save();
+  res.json({ likeCount: p.likes.length, liked: i < 0 });
+}));
 
-// toggle like
-router.post('/:id/like', protect, async (req, res, next) => {
-  try {
-    const post = await Post.findById(req.params.id);
-    if (!post || post.status !== 'published') return res.status(404).json({ message: 'Post not found' });
-    const liked = post.likes.some((id) => String(id) === String(req.user._id));
-    if (liked) post.likes.pull(req.user._id);
-    else post.likes.addToSet(req.user._id);
-    await post.save();
-
-    if (!liked) {
-      await notify(req, {
-        user: post.author,
-        actor: req.user._id,
-        type: 'like',
-        post: post._id,
-        message: `${req.user.name} liked your post "${post.title}"`,
-      });
-    }
-    res.json({ liked: !liked, likes: post.likes });
-  } catch (e) {
-    next(e);
-  }
-});
-
-module.exports = router;
+module.exports = r;

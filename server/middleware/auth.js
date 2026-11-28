@@ -1,34 +1,20 @@
 const jwt = require('jsonwebtoken');
-const User = require('../models/User');
+const { User } = require('../models');
 
-async function load(req) {
-  const header = req.headers.authorization || '';
-  if (!header.startsWith('Bearer ')) return null;
+const load = async (req) => {
+  const token = (req.headers.authorization || '').replace('Bearer ', '');
+  if (!token) return null;
   try {
-    const payload = jwt.verify(header.split(' ')[1], process.env.JWT_SECRET);
-    return await User.findById(payload.id);
-  } catch (e) {
-    return null;
-  }
-}
-
-exports.protect = async (req, res, next) => {
-  const user = await load(req);
-  if (!user) return res.status(401).json({ message: 'Not authorised, please log in' });
-  req.user = user;
-  next();
+    const { id } = jwt.verify(token, process.env.JWT_SECRET);
+    return await User.findById(id).select('-password'); // fresh role on every request
+  } catch { return null; }
 };
 
-exports.optionalAuth = async (req, res, next) => {
+exports.wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+exports.optionalAuth = async (req, res, next) => { req.user = await load(req); next(); };
+exports.auth = async (req, res, next) => {
   req.user = await load(req);
-  next();
+  req.user ? next() : res.status(401).json({ error: 'Please log in to continue' });
 };
-
-exports.requireRole =
-  (...roles) =>
-  (req, res, next) => {
-    if (!req.user || !roles.includes(req.user.role)) {
-      return res.status(403).json({ message: 'You do not have permission to do this' });
-    }
-    next();
-  };
+exports.role = (...roles) => (req, res, next) =>
+  roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'You do not have permission to do that' });
